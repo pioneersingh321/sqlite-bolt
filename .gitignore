@@ -1,9 +1,6 @@
 # Dependencies
 node_modules/
 
-# Build output (regenerated on publish via prepublishOnly)
-dist/
-
 # Logs
 *.log
 npm-debug.log*
