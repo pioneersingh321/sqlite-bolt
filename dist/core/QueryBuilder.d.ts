@@ -62,6 +62,11 @@ export declare class QueryBuilder<T = Record<string, any>> {
     whereNotInSubquery(field: string, callback: (qb: QueryBuilder<any>) => void): this;
     whereExists(callback: (qb: QueryBuilder<any>) => void): this;
     whereNotExists(callback: (qb: QueryBuilder<any>) => void): this;
+    /**
+     * Run `apply` and wrap the WHERE clauses it adds in their own AND-group, so
+     * OR conditions inside cannot escape pre-existing clauses (scopes, soft-delete).
+     */
+    guardWhere(apply: (qb: this) => void): this;
     groupStart(): this;
     orGroupStart(): this;
     groupEnd(): this;

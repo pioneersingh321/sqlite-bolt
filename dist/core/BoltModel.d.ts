@@ -135,8 +135,15 @@ export declare abstract class BoltModel<T extends Record<string, any>> {
     builder(): QueryBuilder<T>;
     /** Clear all queued model query operations. */
     resetQuery(): this;
+    /**
+     * Fluent calls never mutate the shared model instance. Each call returns a
+     * lightweight clone (prototype-linked to this model) that carries its own
+     * queued operations, so concurrent chains cannot leak into each other.
+     */
     private queueQuery;
     private applyPendingQuery;
+    /** Builder for write paths: base scopes plus any queued conditions. */
+    private writeQuery;
     private runQuery;
     withDeleted(): this;
     onlyDeleted(): this;

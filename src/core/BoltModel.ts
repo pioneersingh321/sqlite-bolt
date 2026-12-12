@@ -172,6 +172,7 @@ export abstract class BoltModel<T extends Record<string, any>> {
     if (!(await this.validate(payload))) return false;
     payload = this.stampInsert(payload);
 
+    this.resetQuery(); // queued conditions are meaningless for inserts
     const id = await this.query().insert(payload);
     await this.db.trackChange('insert', this.table, id as any, checksum(payload as Record<string, any>));
     const inserted = await this.find(id as any);
@@ -189,6 +190,7 @@ export abstract class BoltModel<T extends Record<string, any>> {
       item = this.stampInsert(item);
       return item;
     });
+    this.resetQuery();
     return this.query().insertBatch(payload, batchSize);
   }
 
@@ -199,7 +201,7 @@ export abstract class BoltModel<T extends Record<string, any>> {
     if (!(await this.validate(payload))) return false;
     payload = this.stampUpdate(payload);
 
-    const affected = await this.query()
+    const affected = await this.writeQuery()
       .where(this.primaryKey, id as any)
       .set(payload as any)
       .update();
@@ -219,7 +221,7 @@ export abstract class BoltModel<T extends Record<string, any>> {
     if (!(await this.validate(payload))) return 0;
     payload = this.stampUpdate(payload);
 
-    return this.query().where(where).set(payload as any).update();
+    return this.writeQuery().where(where).set(payload as any).update();
   }
 
   async save(data: Partial<T>): Promise<T[keyof T] | boolean> {
@@ -240,7 +242,7 @@ export abstract class BoltModel<T extends Record<string, any>> {
     if (!ok) return false;
 
     if (this.softDelete && !purge) {
-      const affected = await this.query()
+      const affected = await this.writeQuery()
         .where(this.primaryKey, id as any)
         .set({ [this.deletedField]: new Date().toISOString() } as any)
         .update();
@@ -253,7 +255,7 @@ export abstract class BoltModel<T extends Record<string, any>> {
       }
       return affected > 0;
     } else {
-      const affected = await this.query().where(this.primaryKey, id as any).delete();
+      const affected = await this.writeQuery().where(this.primaryKey, id as any).delete();
       await this.db.trackChange('delete', this.table, id as any);
       await this.afterDelete(id, true);
       await this.runCallbacks('afterDelete', id, true);
@@ -266,9 +268,9 @@ export abstract class BoltModel<T extends Record<string, any>> {
 
   async deleteWhere(where: Record<string, any>, purge: boolean = false): Promise<number> {
     if (this.softDelete && !purge) {
-      return this.query().where(where).set({ [this.deletedField]: new Date().toISOString() } as any).update();
+      return this.writeQuery().where(where).set({ [this.deletedField]: new Date().toISOString() } as any).update();
     }
-    return this.query().where(where).delete();
+    return this.writeQuery().where(where).delete();
   }
 
   // ── Query Scopes ──
@@ -486,16 +488,34 @@ export abstract class BoltModel<T extends Record<string, any>> {
     return this;
   }
 
+  /**
+   * Fluent calls never mutate the shared model instance. Each call returns a
+   * lightweight clone (prototype-linked to this model) that carries its own
+   * queued operations, so concurrent chains cannot leak into each other.
+   */
   private queueQuery(operation: (qb: QueryBuilder<T>) => void): this {
-    this._pendingQuery.push(operation);
-    return this;
+    const chain = Object.create(this) as this;
+    chain._pendingQuery = [...this._pendingQuery, operation];
+    chain._ignoredScopes = new Set(this._ignoredScopes);
+    chain._eagerLoad = [...this._eagerLoad];
+    return chain;
   }
 
   private applyPendingQuery(builder: QueryBuilder<T>): QueryBuilder<T> {
-    for (const operation of this._pendingQuery) {
-      operation(builder);
+    if (this._pendingQuery.length === 0) return builder;
+    // Group user conditions so orWhere/orLike cannot bypass scopes or soft-delete.
+    return builder.guardWhere(qb => {
+      for (const operation of this._pendingQuery) operation(qb);
+    });
+  }
+
+  /** Builder for write paths: base scopes plus any queued conditions. */
+  private writeQuery(): QueryBuilder<T> {
+    try {
+      return this.applyPendingQuery(this.query());
+    } finally {
+      this.resetQuery();
     }
-    return builder;
   }
 
   private async runQuery<R>(callback: (builder: QueryBuilder<T>) => Promise<R>): Promise<R> {

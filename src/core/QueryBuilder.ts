@@ -51,8 +51,8 @@ export class QueryBuilder<T = Record<string, any>> {
   private endWhereGroup(): this {
     const group = this._whereStack[this._whereStack.length - 1];
     if (!group) throw new QueryError('No WHERE group to close. Call groupStart() before groupEnd().');
-    if (group.clauses.length === 0) throw new QueryError('WHERE groups cannot be empty.');
     this._whereStack.pop();
+    if (group.clauses.length === 0) throw new QueryError('WHERE groups cannot be empty.');
     this.currentWhereClauses().push({ type: 'group', join: group.join, clauses: group.clauses });
     return this;
   }
@@ -230,6 +230,27 @@ export class QueryBuilder<T = Record<string, any>> {
   whereNotExists(callback: (qb: QueryBuilder<any>) => void): this {
     const { sql, params } = this.buildSubquery(callback);
     this.pushWhere({ type: 'and', field: '', operator: 'NOT EXISTS', subquery: sql, subqueryParams: params });
+    return this;
+  }
+
+  /**
+   * Run `apply` and wrap the WHERE clauses it adds in their own AND-group, so
+   * OR conditions inside cannot escape pre-existing clauses (scopes, soft-delete).
+   */
+  guardWhere(apply: (qb: this) => void): this {
+    const base = this._where;
+    this._where = [];
+    try {
+      apply(this);
+      this.assertWhereGroupsClosed();
+      const user = this._where;
+      this._where = base.length ? [{ type: 'group', join: 'and', clauses: base }] : [];
+      if (user.length) this._where.push({ type: 'group', join: 'and', clauses: user });
+    } catch (e) {
+      this._where = base;
+      this._whereStack = [];
+      throw e;
+    }
     return this;
   }
 
