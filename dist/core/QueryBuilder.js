@@ -12,6 +12,8 @@ class QueryBuilder {
     _orderBy = [];
     _groupBy = [];
     _having = [];
+    _whereStack = [];
+    _havingStack = [];
     _limit;
     _offset;
     _distinct = false;
@@ -20,7 +22,61 @@ class QueryBuilder {
     constructor(db, _table) {
         this.db = db;
         this._table = _table;
-        this._table = (0, Sanitizer_1.sanitizeIdentifier)(this._table);
+        this._table = (0, Sanitizer_1.sanitizeIdentifier)(_table);
+    }
+    currentWhereClauses() {
+        return this._whereStack.length > 0
+            ? this._whereStack[this._whereStack.length - 1].clauses
+            : this._where;
+    }
+    currentHavingClauses() {
+        return this._havingStack.length > 0
+            ? this._havingStack[this._havingStack.length - 1].clauses
+            : this._having;
+    }
+    pushWhere(clause) {
+        this.currentWhereClauses().push(clause);
+    }
+    pushHaving(clause) {
+        this.currentHavingClauses().push(clause);
+    }
+    startWhereGroup(join) {
+        this._whereStack.push({ join, clauses: [] });
+        return this;
+    }
+    endWhereGroup() {
+        const group = this._whereStack[this._whereStack.length - 1];
+        if (!group)
+            throw new errors_1.QueryError('No WHERE group to close. Call groupStart() before groupEnd().');
+        if (group.clauses.length === 0)
+            throw new errors_1.QueryError('WHERE groups cannot be empty.');
+        this._whereStack.pop();
+        this.currentWhereClauses().push({ type: 'group', join: group.join, clauses: group.clauses });
+        return this;
+    }
+    startHavingGroup(join) {
+        this._havingStack.push({ join, clauses: [] });
+        return this;
+    }
+    endHavingGroup() {
+        const group = this._havingStack[this._havingStack.length - 1];
+        if (!group)
+            throw new errors_1.QueryError('No HAVING group to close. Call havingGroupStart() before havingGroupEnd().');
+        if (group.clauses.length === 0)
+            throw new errors_1.QueryError('HAVING groups cannot be empty.');
+        this._havingStack.pop();
+        this.currentHavingClauses().push({ type: 'group', join: group.join, clauses: group.clauses });
+        return this;
+    }
+    assertWhereGroupsClosed() {
+        if (this._whereStack.length > 0) {
+            throw new errors_1.QueryError('Unclosed WHERE group. Call groupEnd() before executing the query.');
+        }
+    }
+    assertHavingGroupsClosed() {
+        if (this._havingStack.length > 0) {
+            throw new errors_1.QueryError('Unclosed HAVING group. Call havingGroupEnd() before executing the query.');
+        }
     }
     // ── Selection ──
     select(...fields) {
@@ -75,87 +131,96 @@ class QueryBuilder {
     rightJoin(table, on) { return this.join(table, on, 'RIGHT'); }
     innerJoin(table, on) { return this.join(table, on, 'INNER'); }
     where(...args) {
-        if (args.length === 1 && typeof args[0] === 'object') {
+        if (args.length === 1 && args[0] !== null && typeof args[0] === 'object') {
             for (const [k, v] of Object.entries(args[0])) {
-                this._where.push({ type: 'and', field: k, operator: '=', value: v });
+                this.pushWhere({ type: 'and', field: k, operator: '=', value: v });
             }
         }
         else if (args.length === 2) {
-            this._where.push({ type: 'and', field: args[0], operator: '=', value: args[1] });
+            this.pushWhere({ type: 'and', field: args[0], operator: '=', value: args[1] });
         }
         else if (args.length === 3) {
-            this._where.push({ type: 'and', field: args[0], operator: args[1], value: args[2] });
+            this.pushWhere({ type: 'and', field: args[0], operator: args[1], value: args[2] });
         }
         return this;
     }
     orWhere(...args) {
         if (args.length === 2) {
-            this._where.push({ type: 'or', field: args[0], operator: '=', value: args[1] });
+            this.pushWhere({ type: 'or', field: args[0], operator: '=', value: args[1] });
         }
         else if (args.length === 3) {
-            this._where.push({ type: 'or', field: args[0], operator: args[1], value: args[2] });
+            this.pushWhere({ type: 'or', field: args[0], operator: args[1], value: args[2] });
         }
         return this;
     }
     whereIn(field, values) {
-        this._where.push({ type: 'and', field, operator: 'IN', value: values });
+        this.pushWhere({ type: 'and', field, operator: 'IN', value: values });
         return this;
     }
     whereNotIn(field, values) {
-        this._where.push({ type: 'and', field, operator: 'NOT IN', value: values });
+        this.pushWhere({ type: 'and', field, operator: 'NOT IN', value: values });
         return this;
     }
     whereLike(field, pattern) {
-        this._where.push({ type: 'and', field, operator: 'LIKE', value: pattern });
+        this.pushWhere({ type: 'and', field, operator: 'LIKE', value: pattern });
         return this;
     }
     orLike(field, pattern) {
-        this._where.push({ type: 'or', field, operator: 'LIKE', value: pattern });
+        this.pushWhere({ type: 'or', field, operator: 'LIKE', value: pattern });
         return this;
     }
     whereNotLike(field, pattern) {
-        this._where.push({ type: 'and', field, operator: 'NOT LIKE', value: pattern });
+        this.pushWhere({ type: 'and', field, operator: 'NOT LIKE', value: pattern });
         return this;
     }
     whereNull(field) {
-        this._where.push({ type: 'and', field, operator: 'IS NULL' });
+        this.pushWhere({ type: 'and', field, operator: 'IS NULL' });
         return this;
     }
     whereNotNull(field) {
-        this._where.push({ type: 'and', field, operator: 'IS NOT NULL' });
+        this.pushWhere({ type: 'and', field, operator: 'IS NOT NULL' });
         return this;
     }
     whereBetween(field, range) {
-        this._where.push({ type: 'and', field, operator: 'BETWEEN', value: range });
+        this.pushWhere({ type: 'and', field, operator: 'BETWEEN', value: range });
         return this;
     }
     whereNotBetween(field, range) {
-        this._where.push({ type: 'and', field, operator: 'NOT BETWEEN', value: range });
+        this.pushWhere({ type: 'and', field, operator: 'NOT BETWEEN', value: range });
         return this;
     }
     whereRaw(sql, bindings) {
-        this._where.push({ type: 'and', field: sql, operator: 'RAW', raw: true, rawBindings: bindings });
+        this.pushWhere({ type: 'and', field: sql, operator: 'RAW', raw: true, rawBindings: bindings });
         return this;
     }
     whereInSubquery(field, callback) {
         const { sql, params } = this.buildSubquery(callback);
-        this._where.push({ type: 'and', field, operator: 'IN SUBQUERY', subquery: sql, subqueryParams: params });
+        this.pushWhere({ type: 'and', field, operator: 'IN SUBQUERY', subquery: sql, subqueryParams: params });
         return this;
     }
     whereNotInSubquery(field, callback) {
         const { sql, params } = this.buildSubquery(callback);
-        this._where.push({ type: 'and', field, operator: 'NOT IN SUBQUERY', subquery: sql, subqueryParams: params });
+        this.pushWhere({ type: 'and', field, operator: 'NOT IN SUBQUERY', subquery: sql, subqueryParams: params });
         return this;
     }
     whereExists(callback) {
         const { sql, params } = this.buildSubquery(callback);
-        this._where.push({ type: 'and', field: '', operator: 'EXISTS', subquery: sql, subqueryParams: params });
+        this.pushWhere({ type: 'and', field: '', operator: 'EXISTS', subquery: sql, subqueryParams: params });
         return this;
     }
     whereNotExists(callback) {
         const { sql, params } = this.buildSubquery(callback);
-        this._where.push({ type: 'and', field: '', operator: 'NOT EXISTS', subquery: sql, subqueryParams: params });
+        this.pushWhere({ type: 'and', field: '', operator: 'NOT EXISTS', subquery: sql, subqueryParams: params });
         return this;
+    }
+    groupStart() {
+        return this.startWhereGroup('and');
+    }
+    orGroupStart() {
+        return this.startWhereGroup('or');
+    }
+    groupEnd() {
+        return this.endWhereGroup();
     }
     // ── Group / Having / Order ──
     groupBy(...fields) {
@@ -163,17 +228,36 @@ class QueryBuilder {
         return this;
     }
     having(...args) {
-        if (args.length === 2) {
-            this._having.push({ type: 'and', field: args[0], operator: '=', value: args[1] });
+        if (args.length === 1 && args[0] !== null && typeof args[0] === 'object') {
+            for (const [field, value] of Object.entries(args[0])) {
+                this.pushHaving({ type: 'and', field, operator: '=', value });
+            }
+        }
+        else if (args.length === 2) {
+            this.pushHaving({ type: 'and', field: args[0], operator: '=', value: args[1] });
         }
         else if (args.length === 3) {
-            this._having.push({ type: 'and', field: args[0], operator: args[1], value: args[2] });
+            this.pushHaving({ type: 'and', field: args[0], operator: args[1], value: args[2] });
         }
         return this;
     }
-    orHaving(field, value) {
-        this._having.push({ type: 'or', field, operator: '=', value });
+    orHaving(...args) {
+        if (args.length === 2) {
+            this.pushHaving({ type: 'or', field: args[0], operator: '=', value: args[1] });
+        }
+        else if (args.length === 3) {
+            this.pushHaving({ type: 'or', field: args[0], operator: args[1], value: args[2] });
+        }
         return this;
+    }
+    havingGroupStart() {
+        return this.startHavingGroup('and');
+    }
+    orHavingGroupStart() {
+        return this.startHavingGroup('or');
+    }
+    havingGroupEnd() {
+        return this.endHavingGroup();
     }
     orderBy(field, direction = 'ASC') {
         this._orderBy.push(`"${(0, Sanitizer_1.sanitizeIdentifier)(field)}" ${direction}`);
@@ -315,6 +399,8 @@ class QueryBuilder {
         this._orderBy = [];
         this._groupBy = [];
         this._having = [];
+        this._whereStack = [];
+        this._havingStack = [];
         this._limit = undefined;
         this._offset = undefined;
         this._distinct = false;
@@ -325,17 +411,44 @@ class QueryBuilder {
     clone() {
         const cloned = new QueryBuilder(this.db, this._table);
         cloned._select = [...this._select];
-        cloned._where = [...this._where];
+        cloned._where = this.cloneClauses(this._where);
         cloned._join = [...this._join];
         cloned._orderBy = [...this._orderBy];
         cloned._groupBy = [...this._groupBy];
-        cloned._having = [...this._having];
+        cloned._having = this.cloneClauses(this._having);
+        cloned._whereStack = this._whereStack.map(group => ({
+            join: group.join,
+            clauses: this.cloneClauses(group.clauses)
+        }));
+        cloned._havingStack = this._havingStack.map(group => ({
+            join: group.join,
+            clauses: this.cloneClauses(group.clauses)
+        }));
         cloned._limit = this._limit;
         cloned._offset = this._offset;
         cloned._distinct = this._distinct;
         cloned._set = { ...this._set };
         cloned._mapper = this._mapper;
         return cloned;
+    }
+    cloneClauses(clauses) {
+        return clauses.map(clause => {
+            if (clause.type === 'group') {
+                return {
+                    type: 'group',
+                    join: clause.join,
+                    clauses: this.cloneClauses(clause.clauses)
+                };
+            }
+            const cloned = { ...clause };
+            if (Array.isArray(cloned.value))
+                cloned.value = [...cloned.value];
+            if (cloned.rawBindings)
+                cloned.rawBindings = [...cloned.rawBindings];
+            if (cloned.subqueryParams)
+                cloned.subqueryParams = [...cloned.subqueryParams];
+            return cloned;
+        });
     }
     async runInTransaction(fn) {
         await this.db.execute('BEGIN TRANSACTION');
@@ -409,12 +522,31 @@ class QueryBuilder {
         return qb.compileSelect();
     }
     compileClauses(clauses, isHaving = false) {
+        if (isHaving) {
+            this.assertHavingGroupsClosed();
+        }
+        else {
+            this.assertWhereGroupsClosed();
+        }
         if (clauses.length === 0)
             return { sql: '', params: [] };
+        const compiled = this.compileClauseList(clauses);
+        return { sql: `${isHaving ? 'HAVING' : 'WHERE'} ${compiled.sql}`, params: compiled.params };
+    }
+    compileClauseList(clauses) {
         const parts = [];
         const params = [];
         for (const c of clauses) {
-            const prefix = c.type === 'or' ? 'OR' : 'AND';
+            const join = c.type === 'group' ? c.join : c.type;
+            const prefix = join === 'or' ? 'OR' : 'AND';
+            if (c.type === 'group') {
+                if (c.clauses.length === 0)
+                    throw new errors_1.QueryError('Condition groups cannot be empty.');
+                const nested = this.compileClauseList(c.clauses);
+                parts.push(`${prefix} (${nested.sql})`);
+                params.push(...nested.params);
+                continue;
+            }
             if (c.raw) {
                 parts.push(`${prefix} (${c.field})`);
                 if (c.rawBindings)
@@ -452,7 +584,7 @@ class QueryBuilder {
             sql = sql.slice(4);
         if (sql.startsWith('OR '))
             sql = sql.slice(3);
-        return { sql: `${isHaving ? 'HAVING' : 'WHERE'} ${sql}`, params };
+        return { sql, params };
     }
 }
 exports.QueryBuilder = QueryBuilder;

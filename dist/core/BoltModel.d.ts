@@ -45,6 +45,7 @@ export declare abstract class BoltModel<T extends Record<string, any>> {
     private _onlyDeleted;
     private _ignoredScopes;
     private _eagerLoad;
+    private _pendingQuery;
     /** Hydrated row data used by relation methods for lazy loading. */
     protected _data?: T;
     protected get db(): Database;
@@ -62,6 +63,8 @@ export declare abstract class BoltModel<T extends Record<string, any>> {
     find(id: T[keyof T]): Promise<T | null>;
     findAll(where?: Partial<T> | Record<string, any>): Promise<T[]>;
     first(where?: Partial<T> | Record<string, any>): Promise<T | null>;
+    /** Execute the current model query and return all matching rows. */
+    get(): Promise<T[]>;
     insert(data: Omit<T, 'id' | 'created_at' | 'updated_at'>): Promise<T[keyof T] | false>;
     insertBatch(data: Partial<T>[], batchSize?: number): Promise<number>;
     update(id: T[keyof T], data: Partial<T>): Promise<boolean>;
@@ -81,7 +84,60 @@ export declare abstract class BoltModel<T extends Record<string, any>> {
     withoutScopes(): this;
     /** Eager load relations for the next query (batch fetch to avoid N+1). */
     with(...relations: string[]): this;
+    select(...fields: string[]): this;
+    selectMax(field: string, alias?: string): this;
+    selectMin(field: string, alias?: string): this;
+    selectAvg(field: string, alias?: string): this;
+    selectSum(field: string, alias?: string): this;
+    distinct(): this;
+    join(table: string, on: string, type?: string): this;
+    leftJoin(table: string, on: string): this;
+    rightJoin(table: string, on: string): this;
+    innerJoin(table: string, on: string): this;
+    where(field: string, value: any): this;
+    where(field: string, operator: string, value: any): this;
+    where(conditions: Partial<T> | Record<string, any>): this;
+    orWhere(field: string, value: any): this;
+    orWhere(field: string, operator: string, value: any): this;
+    whereIn(field: string, values: any[]): this;
+    whereNotIn(field: string, values: any[]): this;
+    whereLike(field: string, pattern: string): this;
+    orLike(field: string, pattern: string): this;
+    whereNotLike(field: string, pattern: string): this;
+    whereNull(field: string): this;
+    whereNotNull(field: string): this;
+    whereBetween(field: string, range: [any, any]): this;
+    whereNotBetween(field: string, range: [any, any]): this;
+    whereRaw(sql: string, bindings?: any[]): this;
+    whereInSubquery(field: string, callback: (qb: QueryBuilder<any>) => void): this;
+    whereNotInSubquery(field: string, callback: (qb: QueryBuilder<any>) => void): this;
+    whereExists(callback: (qb: QueryBuilder<any>) => void): this;
+    whereNotExists(callback: (qb: QueryBuilder<any>) => void): this;
+    groupStart(): this;
+    orGroupStart(): this;
+    groupEnd(): this;
+    groupBy(...fields: string[]): this;
+    having(field: string, value: any): this;
+    having(field: string, operator: string, value: any): this;
+    having(conditions: Partial<T> | Record<string, any>): this;
+    orHaving(field: string, value: any): this;
+    orHaving(field: string, operator: string, value: any): this;
+    havingGroupStart(): this;
+    orHavingGroupStart(): this;
+    havingGroupEnd(): this;
+    orderBy(field: string, direction?: 'ASC' | 'DESC'): this;
+    orderByRaw(sql: string): this;
+    limit(n: number): this;
+    offset(n: number): this;
+    page(page: number, perPage: number): this;
     query(): QueryBuilder<T>;
+    /** Return a builder with all queued model conditions applied. */
+    builder(): QueryBuilder<T>;
+    /** Clear all queued model query operations. */
+    resetQuery(): this;
+    private queueQuery;
+    private applyPendingQuery;
+    private runQuery;
     withDeleted(): this;
     onlyDeleted(): this;
     chunk(size: number, callback: (rows: T[]) => Promise<void> | void): Promise<void>;

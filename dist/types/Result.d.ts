@@ -32,6 +32,12 @@ export interface WhereClause {
     subquery?: string;
     subqueryParams?: any[];
 }
+export interface ConditionGroup {
+    type: 'group';
+    join: 'and' | 'or';
+    clauses: Clause[];
+}
+export type Clause = WhereClause | ConditionGroup;
 export interface JoinClause {
     table: string;
     on: string;

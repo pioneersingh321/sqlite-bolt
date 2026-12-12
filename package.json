@@ -1,6 +1,6 @@
 {
   "name": "@bolt/sqlite",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "CI4-style Active Record ORM for SQLite (Capacitor, Web/sql.js, Electron)",
   "sideEffects": false,
   "type": "commonjs",
@@ -60,12 +60,12 @@
   },
   "devDependencies": {
     "@capacitor-community/sqlite": "^8.1.0",
-    "@types/sql.js": "^1.4.11",
+    "@types/sql.js": "^1.16.1",
     "typescript": "^5.4.0"
   },
   "peerDependencies": {
     "@capacitor-community/sqlite": "^6.0.0 || ^7.0.0 || ^8.0.0",
-    "sql.js": "^1.14.0"
+    "sql.js": "^1.17.0"
   },
   "peerDependenciesMeta": {
     "jeep-sqlite": {

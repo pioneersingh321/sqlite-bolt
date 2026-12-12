@@ -175,6 +175,15 @@ const recentLogs = await Bolt.table('logs')
   .whereRaw("created_at > datetime('now', '-7 days')")
   .where('level', 'error')
   .get();
+
+// Nested WHERE groups
+const teamUsers = await Bolt.table('users')
+  .where({ status: 'active' })
+  .groupStart()
+    .where('role', 'admin')
+    .orWhere('role', 'editor')
+  .groupEnd()
+  .get();
 ```
 
 ### JOINs & Aggregations
@@ -193,6 +202,16 @@ const userOrderCounts = await Bolt.table('users')
   .leftJoin('orders', 'users.id = orders.user_id')
   .groupBy('users.id')
   .having('order_count', '>', 5)
+  .get();
+
+// Nested HAVING groups
+const highValueGroups = await Bolt.table('orders')
+  .select('customer_id', 'SUM(total) as total_spent', 'COUNT(*) as order_count')
+  .groupBy('customer_id')
+  .havingGroupStart()
+    .having('order_count', '>', 5)
+    .orHaving('total_spent', '>', 1000)
+  .havingGroupEnd()
   .get();
 
 // Aggregation Methods
@@ -350,6 +369,20 @@ const user = await users.find(1);
 
 // Find All
 const activeUsers = await users.findAll({ status: 'active' });
+
+// CI4-style model chaining
+const activeAdminsAndEditors = await users
+  .where({ status: 'active' })
+  .groupStart()
+    .where('role', 'admin')
+    .orWhere('role', 'editor')
+  .groupEnd()
+  .orderBy('name', 'ASC')
+  .get();
+
+// Chained conditions also work with first(), countAll(), paginate(), and chunk().
+const firstActiveUser = await users.where({ status: 'active' }).first();
+const activeUserCount = await users.where({ status: 'active' }).countAll();
 
 // Insert (Returns ID, or false if validation fails)
 const newId = await users.insert({
@@ -656,6 +689,7 @@ await Bolt.table('users').where('id', 1).delete();
 const users = new UserModel();
 await users.find(id);
 await users.findAll({ status: 'active' });
+await users.where({ status: 'active' }).groupStart().where('role', 'admin').orWhere('role', 'editor').groupEnd().get();
 await users.insert(data);
 await users.update(id, data);
 await users.delete(id);

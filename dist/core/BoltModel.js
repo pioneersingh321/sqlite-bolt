@@ -43,6 +43,7 @@ class BoltModel {
     _onlyDeleted = false;
     _ignoredScopes = new Set();
     _eagerLoad = [];
+    _pendingQuery = [];
     /** Hydrated row data used by relation methods for lazy loading. */
     _data;
     // Lazy DB resolution via static registry
@@ -90,34 +91,42 @@ class BoltModel {
     }
     // ── Core CRUD ──
     async find(id) {
-        const builder = this.query().where(this.primaryKey, id);
-        await this.runCallbacks('beforeFind', builder);
-        const row = await builder.first();
-        if (row)
-            await this.eagerLoadRelations([row]);
-        await this.runCallbacks('afterFind', row);
-        return row;
+        return this.runQuery(async (builder) => {
+            builder.where(this.primaryKey, id);
+            await this.runCallbacks('beforeFind', builder);
+            const row = await builder.first();
+            if (row)
+                await this.eagerLoadRelations([row]);
+            await this.runCallbacks('afterFind', row);
+            return row;
+        });
     }
     async findAll(where) {
-        const builder = this.query();
-        if (where)
-            builder.where(where);
-        await this.runCallbacks('beforeFind', builder);
-        const rows = await builder.get();
-        await this.eagerLoadRelations(rows);
-        await this.runCallbacks('afterFind', rows);
-        return rows;
+        return this.runQuery(async (builder) => {
+            if (where)
+                builder.where(where);
+            await this.runCallbacks('beforeFind', builder);
+            const rows = await builder.get();
+            await this.eagerLoadRelations(rows);
+            await this.runCallbacks('afterFind', rows);
+            return rows;
+        });
     }
     async first(where) {
-        const builder = this.query();
-        if (where)
-            builder.where(where);
-        await this.runCallbacks('beforeFind', builder);
-        const row = await builder.first();
-        if (row)
-            await this.eagerLoadRelations([row]);
-        await this.runCallbacks('afterFind', row);
-        return row;
+        return this.runQuery(async (builder) => {
+            if (where)
+                builder.where(where);
+            await this.runCallbacks('beforeFind', builder);
+            const row = await builder.first();
+            if (row)
+                await this.eagerLoadRelations([row]);
+            await this.runCallbacks('afterFind', row);
+            return row;
+        });
+    }
+    /** Execute the current model query and return all matching rows. */
+    get() {
+        return this.findAll();
     }
     async insert(data) {
         let payload = { ...data };
@@ -230,7 +239,7 @@ class BoltModel {
      * Or a registered name: `model.scope('active').get()`
      */
     scope(scopeOrName) {
-        const qb = this.query();
+        const qb = this.builder();
         if (typeof scopeOrName === 'string') {
             const fn = this.scopes[scopeOrName];
             if (!fn)
@@ -253,6 +262,127 @@ class BoltModel {
     with(...relations) {
         this._eagerLoad.push(...relations);
         return this;
+    }
+    // ── Fluent Query API ──
+    select(...fields) {
+        return this.queueQuery(qb => qb.select(...fields));
+    }
+    selectMax(field, alias) {
+        return this.queueQuery(qb => qb.selectMax(field, alias));
+    }
+    selectMin(field, alias) {
+        return this.queueQuery(qb => qb.selectMin(field, alias));
+    }
+    selectAvg(field, alias) {
+        return this.queueQuery(qb => qb.selectAvg(field, alias));
+    }
+    selectSum(field, alias) {
+        return this.queueQuery(qb => qb.selectSum(field, alias));
+    }
+    distinct() {
+        return this.queueQuery(qb => qb.distinct());
+    }
+    join(table, on, type = 'INNER') {
+        return this.queueQuery(qb => qb.join(table, on, type));
+    }
+    leftJoin(table, on) {
+        return this.queueQuery(qb => qb.leftJoin(table, on));
+    }
+    rightJoin(table, on) {
+        return this.queueQuery(qb => qb.rightJoin(table, on));
+    }
+    innerJoin(table, on) {
+        return this.queueQuery(qb => qb.innerJoin(table, on));
+    }
+    where(...args) {
+        return this.queueQuery(qb => qb.where(...args));
+    }
+    orWhere(...args) {
+        return this.queueQuery(qb => qb.orWhere(...args));
+    }
+    whereIn(field, values) {
+        return this.queueQuery(qb => qb.whereIn(field, values));
+    }
+    whereNotIn(field, values) {
+        return this.queueQuery(qb => qb.whereNotIn(field, values));
+    }
+    whereLike(field, pattern) {
+        return this.queueQuery(qb => qb.whereLike(field, pattern));
+    }
+    orLike(field, pattern) {
+        return this.queueQuery(qb => qb.orLike(field, pattern));
+    }
+    whereNotLike(field, pattern) {
+        return this.queueQuery(qb => qb.whereNotLike(field, pattern));
+    }
+    whereNull(field) {
+        return this.queueQuery(qb => qb.whereNull(field));
+    }
+    whereNotNull(field) {
+        return this.queueQuery(qb => qb.whereNotNull(field));
+    }
+    whereBetween(field, range) {
+        return this.queueQuery(qb => qb.whereBetween(field, range));
+    }
+    whereNotBetween(field, range) {
+        return this.queueQuery(qb => qb.whereNotBetween(field, range));
+    }
+    whereRaw(sql, bindings) {
+        return this.queueQuery(qb => qb.whereRaw(sql, bindings));
+    }
+    whereInSubquery(field, callback) {
+        return this.queueQuery(qb => qb.whereInSubquery(field, callback));
+    }
+    whereNotInSubquery(field, callback) {
+        return this.queueQuery(qb => qb.whereNotInSubquery(field, callback));
+    }
+    whereExists(callback) {
+        return this.queueQuery(qb => qb.whereExists(callback));
+    }
+    whereNotExists(callback) {
+        return this.queueQuery(qb => qb.whereNotExists(callback));
+    }
+    groupStart() {
+        return this.queueQuery(qb => qb.groupStart());
+    }
+    orGroupStart() {
+        return this.queueQuery(qb => qb.orGroupStart());
+    }
+    groupEnd() {
+        return this.queueQuery(qb => qb.groupEnd());
+    }
+    groupBy(...fields) {
+        return this.queueQuery(qb => qb.groupBy(...fields));
+    }
+    having(...args) {
+        return this.queueQuery(qb => qb.having(...args));
+    }
+    orHaving(...args) {
+        return this.queueQuery(qb => qb.orHaving(...args));
+    }
+    havingGroupStart() {
+        return this.queueQuery(qb => qb.havingGroupStart());
+    }
+    orHavingGroupStart() {
+        return this.queueQuery(qb => qb.orHavingGroupStart());
+    }
+    havingGroupEnd() {
+        return this.queueQuery(qb => qb.havingGroupEnd());
+    }
+    orderBy(field, direction = 'ASC') {
+        return this.queueQuery(qb => qb.orderBy(field, direction));
+    }
+    orderByRaw(sql) {
+        return this.queueQuery(qb => qb.orderByRaw(sql));
+    }
+    limit(n) {
+        return this.queueQuery(qb => qb.limit(n));
+    }
+    offset(n) {
+        return this.queueQuery(qb => qb.offset(n));
+    }
+    page(page, perPage) {
+        return this.queueQuery(qb => qb.page(page, perPage));
     }
     // ── Builder Access ──
     query() {
@@ -277,6 +407,39 @@ class BoltModel {
         this.resetModifiers();
         return builder;
     }
+    /** Return a builder with all queued model conditions applied. */
+    builder() {
+        try {
+            return this.applyPendingQuery(this.query());
+        }
+        finally {
+            this.resetQuery();
+        }
+    }
+    /** Clear all queued model query operations. */
+    resetQuery() {
+        this._pendingQuery = [];
+        return this;
+    }
+    queueQuery(operation) {
+        this._pendingQuery.push(operation);
+        return this;
+    }
+    applyPendingQuery(builder) {
+        for (const operation of this._pendingQuery) {
+            operation(builder);
+        }
+        return builder;
+    }
+    async runQuery(callback) {
+        try {
+            const builder = this.applyPendingQuery(this.query());
+            return await callback(builder);
+        }
+        finally {
+            this.resetQuery();
+        }
+    }
     // ── Result Modifiers ──
     withDeleted() {
         this._withDeleted = true;
@@ -288,43 +451,42 @@ class BoltModel {
     }
     // ── Batch & Pagination ──
     async chunk(size, callback) {
-        // Build the base query (scopes + soft-delete) once, then clone per page so
-        // query()'s per-call modifier reset doesn't drop them on later iterations.
-        const base = this.query();
-        let offset = 0;
-        while (true) {
-            const rows = await base.clone().limit(size).offset(offset).get();
-            if (rows.length === 0)
-                break;
-            await callback(rows);
-            offset += size;
-        }
+        await this.runQuery(async (base) => {
+            let offset = 0;
+            while (true) {
+                const rows = await base.clone().limit(size).offset(offset).get();
+                if (rows.length === 0)
+                    break;
+                await callback(rows);
+                offset += size;
+            }
+        });
     }
     async paginate(page = 1, perPage = 20) {
-        // Build the base query once so modifiers/scopes apply to both the count and
-        // the data query (query() resets modifiers after each call).
-        const base = this.query();
-        const total = await base.clone().countAllResults();
-        const data = await base.clone().page(page, perPage).get();
-        return {
-            data,
-            pagination: {
-                page,
-                perPage,
-                total,
-                lastPage: Math.ceil(total / perPage)
-            }
-        };
+        return this.runQuery(async (base) => {
+            const total = await base.clone().countAllResults();
+            const data = await base.clone().page(page, perPage).get();
+            return {
+                data,
+                pagination: {
+                    page,
+                    perPage,
+                    total,
+                    lastPage: Math.ceil(total / perPage)
+                }
+            };
+        });
     }
     // ── Aggregation ──
     async countAll() {
-        return this.query().countAllResults();
+        return this.countAllResults();
     }
     async countAllResults(where) {
-        const builder = this.query();
-        if (where)
-            builder.where(where);
-        return builder.countAllResults();
+        return this.runQuery(async (builder) => {
+            if (where)
+                builder.where(where);
+            return builder.countAllResults();
+        });
     }
     // ── Validation ──
     errors() {

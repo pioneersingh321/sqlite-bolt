@@ -9,12 +9,24 @@ export declare class QueryBuilder<T = Record<string, any>> {
     private _orderBy;
     private _groupBy;
     private _having;
+    private _whereStack;
+    private _havingStack;
     private _limit?;
     private _offset?;
     private _distinct;
     private _set;
     private _mapper?;
     constructor(db: Queryable, _table: string);
+    private currentWhereClauses;
+    private currentHavingClauses;
+    private pushWhere;
+    private pushHaving;
+    private startWhereGroup;
+    private endWhereGroup;
+    private startHavingGroup;
+    private endHavingGroup;
+    private assertWhereGroupsClosed;
+    private assertHavingGroupsClosed;
     select(...fields: string[]): this;
     selectMax(field: string, alias?: string): this;
     selectMin(field: string, alias?: string): this;
@@ -50,10 +62,18 @@ export declare class QueryBuilder<T = Record<string, any>> {
     whereNotInSubquery(field: string, callback: (qb: QueryBuilder<any>) => void): this;
     whereExists(callback: (qb: QueryBuilder<any>) => void): this;
     whereNotExists(callback: (qb: QueryBuilder<any>) => void): this;
+    groupStart(): this;
+    orGroupStart(): this;
+    groupEnd(): this;
     groupBy(...fields: string[]): this;
     having(field: string, value: any): this;
     having(field: string, operator: string, value: any): this;
+    having(conditions: Record<string, any>): this;
     orHaving(field: string, value: any): this;
+    orHaving(field: string, operator: string, value: any): this;
+    havingGroupStart(): this;
+    orHavingGroupStart(): this;
+    havingGroupEnd(): this;
     orderBy(field: string, direction?: 'ASC' | 'DESC'): this;
     orderByRaw(sql: string): this;
     limit(n: number): this;
@@ -79,6 +99,7 @@ export declare class QueryBuilder<T = Record<string, any>> {
     getCompiledDelete(): string;
     reset(): this;
     clone(): QueryBuilder<T>;
+    private cloneClauses;
     private runInTransaction;
     private compileInsertBatch;
     private compileSelect;
@@ -87,4 +108,5 @@ export declare class QueryBuilder<T = Record<string, any>> {
     private compileDelete;
     private buildSubquery;
     private compileClauses;
+    private compileClauseList;
 }

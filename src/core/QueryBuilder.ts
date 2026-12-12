@@ -1,4 +1,4 @@
-import { Queryable, WhereClause, JoinClause, ExecuteResult, QueryPlanRow } from '../types';
+import { Queryable, WhereClause, Clause, ConditionGroup, JoinClause, ExecuteResult, QueryPlanRow } from '../types';
 import { QueryError } from '../errors';
 import { sanitizeIdentifier } from './Sanitizer';
 
@@ -6,11 +6,13 @@ export type QueryScope<T> = (qb: QueryBuilder<T>) => QueryBuilder<T>;
 
 export class QueryBuilder<T = Record<string, any>> {
   private _select: string[] = [];
-  private _where: WhereClause[] = [];
+  private _where: Clause[] = [];
   private _join: JoinClause[] = [];
   private _orderBy: string[] = [];
   private _groupBy: string[] = [];
-  private _having: WhereClause[] = [];
+  private _having: Clause[] = [];
+  private _whereStack: Array<{ join: 'and' | 'or'; clauses: Clause[] }> = [];
+  private _havingStack: Array<{ join: 'and' | 'or'; clauses: Clause[] }> = [];
   private _limit?: number;
   private _offset?: number;
   private _distinct: boolean = false;
@@ -18,7 +20,67 @@ export class QueryBuilder<T = Record<string, any>> {
   private _mapper?: (row: T) => any;
 
   constructor(private db: Queryable, private _table: string) {
-    this._table = sanitizeIdentifier(this._table);
+    this._table = sanitizeIdentifier(_table);
+  }
+
+  private currentWhereClauses(): Clause[] {
+    return this._whereStack.length > 0
+      ? this._whereStack[this._whereStack.length - 1].clauses
+      : this._where;
+  }
+
+  private currentHavingClauses(): Clause[] {
+    return this._havingStack.length > 0
+      ? this._havingStack[this._havingStack.length - 1].clauses
+      : this._having;
+  }
+
+  private pushWhere(clause: WhereClause): void {
+    this.currentWhereClauses().push(clause);
+  }
+
+  private pushHaving(clause: WhereClause): void {
+    this.currentHavingClauses().push(clause);
+  }
+
+  private startWhereGroup(join: 'and' | 'or'): this {
+    this._whereStack.push({ join, clauses: [] });
+    return this;
+  }
+
+  private endWhereGroup(): this {
+    const group = this._whereStack[this._whereStack.length - 1];
+    if (!group) throw new QueryError('No WHERE group to close. Call groupStart() before groupEnd().');
+    if (group.clauses.length === 0) throw new QueryError('WHERE groups cannot be empty.');
+    this._whereStack.pop();
+    this.currentWhereClauses().push({ type: 'group', join: group.join, clauses: group.clauses });
+    return this;
+  }
+
+  private startHavingGroup(join: 'and' | 'or'): this {
+    this._havingStack.push({ join, clauses: [] });
+    return this;
+  }
+
+  private endHavingGroup(): this {
+    const group = this._havingStack[this._havingStack.length - 1];
+    if (!group) throw new QueryError('No HAVING group to close. Call havingGroupStart() before havingGroupEnd().');
+    if (group.clauses.length === 0) throw new QueryError('HAVING groups cannot be empty.');
+    this._havingStack.pop();
+    this.currentHavingClauses().push({ type: 'group', join: group.join, clauses: group.clauses });
+    return this;
+  }
+
+  private assertWhereGroupsClosed(): void {
+    if (this._whereStack.length > 0) {
+      throw new QueryError('Unclosed WHERE group. Call groupEnd() before executing the query.');
+    }
+  }
+
+  private assertHavingGroupsClosed(): void {
+    if (this._havingStack.length > 0) {
+      throw new QueryError('Unclosed HAVING group. Call havingGroupEnd() before executing the query.');
+    }
   }
 
   // ── Selection ──
@@ -83,14 +145,14 @@ export class QueryBuilder<T = Record<string, any>> {
   where(field: string, operator: string, value: any): this;
   where(conditions: Record<string, any>): this;
   where(...args: any[]): this {
-    if (args.length === 1 && typeof args[0] === 'object') {
+    if (args.length === 1 && args[0] !== null && typeof args[0] === 'object') {
       for (const [k, v] of Object.entries(args[0])) {
-        this._where.push({ type: 'and', field: k, operator: '=', value: v });
+        this.pushWhere({ type: 'and', field: k, operator: '=', value: v });
       }
     } else if (args.length === 2) {
-      this._where.push({ type: 'and', field: args[0], operator: '=', value: args[1] });
+      this.pushWhere({ type: 'and', field: args[0], operator: '=', value: args[1] });
     } else if (args.length === 3) {
-      this._where.push({ type: 'and', field: args[0], operator: args[1], value: args[2] });
+      this.pushWhere({ type: 'and', field: args[0], operator: args[1], value: args[2] });
     }
     return this;
   }
@@ -99,76 +161,88 @@ export class QueryBuilder<T = Record<string, any>> {
   orWhere(field: string, operator: string, value: any): this;
   orWhere(...args: any[]): this {
     if (args.length === 2) {
-      this._where.push({ type: 'or', field: args[0], operator: '=', value: args[1] });
+      this.pushWhere({ type: 'or', field: args[0], operator: '=', value: args[1] });
     } else if (args.length === 3) {
-      this._where.push({ type: 'or', field: args[0], operator: args[1], value: args[2] });
+      this.pushWhere({ type: 'or', field: args[0], operator: args[1], value: args[2] });
     }
     return this;
   }
 
   whereIn(field: string, values: any[]): this {
-    this._where.push({ type: 'and', field, operator: 'IN', value: values });
+    this.pushWhere({ type: 'and', field, operator: 'IN', value: values });
     return this;
   }
   whereNotIn(field: string, values: any[]): this {
-    this._where.push({ type: 'and', field, operator: 'NOT IN', value: values });
+    this.pushWhere({ type: 'and', field, operator: 'NOT IN', value: values });
     return this;
   }
   whereLike(field: string, pattern: string): this {
-    this._where.push({ type: 'and', field, operator: 'LIKE', value: pattern });
+    this.pushWhere({ type: 'and', field, operator: 'LIKE', value: pattern });
     return this;
   }
   orLike(field: string, pattern: string): this {
-    this._where.push({ type: 'or', field, operator: 'LIKE', value: pattern });
+    this.pushWhere({ type: 'or', field, operator: 'LIKE', value: pattern });
     return this;
   }
   whereNotLike(field: string, pattern: string): this {
-    this._where.push({ type: 'and', field, operator: 'NOT LIKE', value: pattern });
+    this.pushWhere({ type: 'and', field, operator: 'NOT LIKE', value: pattern });
     return this;
   }
   whereNull(field: string): this {
-    this._where.push({ type: 'and', field, operator: 'IS NULL' });
+    this.pushWhere({ type: 'and', field, operator: 'IS NULL' });
     return this;
   }
   whereNotNull(field: string): this {
-    this._where.push({ type: 'and', field, operator: 'IS NOT NULL' });
+    this.pushWhere({ type: 'and', field, operator: 'IS NOT NULL' });
     return this;
   }
   whereBetween(field: string, range: [any, any]): this {
-    this._where.push({ type: 'and', field, operator: 'BETWEEN', value: range });
+    this.pushWhere({ type: 'and', field, operator: 'BETWEEN', value: range });
     return this;
   }
   whereNotBetween(field: string, range: [any, any]): this {
-    this._where.push({ type: 'and', field, operator: 'NOT BETWEEN', value: range });
+    this.pushWhere({ type: 'and', field, operator: 'NOT BETWEEN', value: range });
     return this;
   }
   whereRaw(sql: string, bindings?: any[]): this {
-    this._where.push({ type: 'and', field: sql, operator: 'RAW', raw: true, rawBindings: bindings });
+    this.pushWhere({ type: 'and', field: sql, operator: 'RAW', raw: true, rawBindings: bindings });
     return this;
   }
 
   whereInSubquery(field: string, callback: (qb: QueryBuilder<any>) => void): this {
     const { sql, params } = this.buildSubquery(callback);
-    this._where.push({ type: 'and', field, operator: 'IN SUBQUERY', subquery: sql, subqueryParams: params });
+    this.pushWhere({ type: 'and', field, operator: 'IN SUBQUERY', subquery: sql, subqueryParams: params });
     return this;
   }
 
   whereNotInSubquery(field: string, callback: (qb: QueryBuilder<any>) => void): this {
     const { sql, params } = this.buildSubquery(callback);
-    this._where.push({ type: 'and', field, operator: 'NOT IN SUBQUERY', subquery: sql, subqueryParams: params });
+    this.pushWhere({ type: 'and', field, operator: 'NOT IN SUBQUERY', subquery: sql, subqueryParams: params });
     return this;
   }
 
   whereExists(callback: (qb: QueryBuilder<any>) => void): this {
     const { sql, params } = this.buildSubquery(callback);
-    this._where.push({ type: 'and', field: '', operator: 'EXISTS', subquery: sql, subqueryParams: params });
+    this.pushWhere({ type: 'and', field: '', operator: 'EXISTS', subquery: sql, subqueryParams: params });
     return this;
   }
 
   whereNotExists(callback: (qb: QueryBuilder<any>) => void): this {
     const { sql, params } = this.buildSubquery(callback);
-    this._where.push({ type: 'and', field: '', operator: 'NOT EXISTS', subquery: sql, subqueryParams: params });
+    this.pushWhere({ type: 'and', field: '', operator: 'NOT EXISTS', subquery: sql, subqueryParams: params });
     return this;
+  }
+
+  groupStart(): this {
+    return this.startWhereGroup('and');
+  }
+
+  orGroupStart(): this {
+    return this.startWhereGroup('or');
+  }
+
+  groupEnd(): this {
+    return this.endWhereGroup();
   }
 
   // ── Group / Having / Order ──
@@ -178,17 +252,40 @@ export class QueryBuilder<T = Record<string, any>> {
   }
   having(field: string, value: any): this;
   having(field: string, operator: string, value: any): this;
+  having(conditions: Record<string, any>): this;
   having(...args: any[]): this {
-    if (args.length === 2) {
-      this._having.push({ type: 'and', field: args[0], operator: '=', value: args[1] });
+    if (args.length === 1 && args[0] !== null && typeof args[0] === 'object') {
+      for (const [field, value] of Object.entries(args[0])) {
+        this.pushHaving({ type: 'and', field, operator: '=', value });
+      }
+    } else if (args.length === 2) {
+      this.pushHaving({ type: 'and', field: args[0], operator: '=', value: args[1] });
     } else if (args.length === 3) {
-      this._having.push({ type: 'and', field: args[0], operator: args[1], value: args[2] });
+      this.pushHaving({ type: 'and', field: args[0], operator: args[1], value: args[2] });
     }
     return this;
   }
-  orHaving(field: string, value: any): this {
-    this._having.push({ type: 'or', field, operator: '=', value });
+  orHaving(field: string, value: any): this;
+  orHaving(field: string, operator: string, value: any): this;
+  orHaving(...args: any[]): this {
+    if (args.length === 2) {
+      this.pushHaving({ type: 'or', field: args[0], operator: '=', value: args[1] });
+    } else if (args.length === 3) {
+      this.pushHaving({ type: 'or', field: args[0], operator: args[1], value: args[2] });
+    }
     return this;
+  }
+
+  havingGroupStart(): this {
+    return this.startHavingGroup('and');
+  }
+
+  orHavingGroupStart(): this {
+    return this.startHavingGroup('or');
+  }
+
+  havingGroupEnd(): this {
+    return this.endHavingGroup();
   }
   orderBy(field: string, direction: 'ASC' | 'DESC' = 'ASC'): this {
     this._orderBy.push(`"${sanitizeIdentifier(field)}" ${direction}`);
@@ -343,6 +440,8 @@ export class QueryBuilder<T = Record<string, any>> {
     this._orderBy = [];
     this._groupBy = [];
     this._having = [];
+    this._whereStack = [];
+    this._havingStack = [];
     this._limit = undefined;
     this._offset = undefined;
     this._distinct = false;
@@ -354,17 +453,43 @@ export class QueryBuilder<T = Record<string, any>> {
   clone(): QueryBuilder<T> {
     const cloned = new QueryBuilder<T>(this.db, this._table);
     cloned._select = [...this._select];
-    cloned._where = [...this._where];
+    cloned._where = this.cloneClauses(this._where);
     cloned._join = [...this._join];
     cloned._orderBy = [...this._orderBy];
     cloned._groupBy = [...this._groupBy];
-    cloned._having = [...this._having];
+    cloned._having = this.cloneClauses(this._having);
+    cloned._whereStack = this._whereStack.map(group => ({
+      join: group.join,
+      clauses: this.cloneClauses(group.clauses)
+    }));
+    cloned._havingStack = this._havingStack.map(group => ({
+      join: group.join,
+      clauses: this.cloneClauses(group.clauses)
+    }));
     cloned._limit = this._limit;
     cloned._offset = this._offset;
     cloned._distinct = this._distinct;
     cloned._set = { ...this._set };
     cloned._mapper = this._mapper;
     return cloned;
+  }
+
+  private cloneClauses(clauses: Clause[]): Clause[] {
+    return clauses.map(clause => {
+      if (clause.type === 'group') {
+        return {
+          type: 'group',
+          join: clause.join,
+          clauses: this.cloneClauses(clause.clauses)
+        };
+      }
+
+      const cloned = { ...clause };
+      if (Array.isArray(cloned.value)) cloned.value = [...cloned.value];
+      if (cloned.rawBindings) cloned.rawBindings = [...cloned.rawBindings];
+      if (cloned.subqueryParams) cloned.subqueryParams = [...cloned.subqueryParams];
+      return cloned;
+    });
   }
 
   private async runInTransaction<T>(fn: () => Promise<T>): Promise<T> {
@@ -445,13 +570,34 @@ export class QueryBuilder<T = Record<string, any>> {
     return qb.compileSelect();
   }
 
-  private compileClauses(clauses: WhereClause[], isHaving: boolean = false): { sql: string; params: any[] } {
+  private compileClauses(clauses: Clause[], isHaving: boolean = false): { sql: string; params: any[] } {
+    if (isHaving) {
+      this.assertHavingGroupsClosed();
+    } else {
+      this.assertWhereGroupsClosed();
+    }
+
     if (clauses.length === 0) return { sql: '', params: [] };
+    const compiled = this.compileClauseList(clauses);
+    return { sql: `${isHaving ? 'HAVING' : 'WHERE'} ${compiled.sql}`, params: compiled.params };
+  }
+
+  private compileClauseList(clauses: Clause[]): { sql: string; params: any[] } {
     const parts: string[] = [];
     const params: any[] = [];
 
     for (const c of clauses) {
-      const prefix = c.type === 'or' ? 'OR' : 'AND';
+      const join = c.type === 'group' ? c.join : c.type;
+      const prefix = join === 'or' ? 'OR' : 'AND';
+
+      if (c.type === 'group') {
+        if (c.clauses.length === 0) throw new QueryError('Condition groups cannot be empty.');
+        const nested = this.compileClauseList(c.clauses);
+        parts.push(`${prefix} (${nested.sql})`);
+        params.push(...nested.params);
+        continue;
+      }
+
       if (c.raw) {
         parts.push(`${prefix} (${c.field})`);
         if (c.rawBindings) params.push(...c.rawBindings);
@@ -480,6 +626,6 @@ export class QueryBuilder<T = Record<string, any>> {
     if (sql.startsWith('AND ')) sql = sql.slice(4);
     if (sql.startsWith('OR ')) sql = sql.slice(3);
 
-    return { sql: `${isHaving ? 'HAVING' : 'WHERE'} ${sql}`, params };
+    return { sql, params };
   }
 }

@@ -57,6 +57,7 @@ export abstract class BoltModel<T extends Record<string, any>> {
   private _onlyDeleted: boolean = false;
   private _ignoredScopes: Set<string> = new Set();
   private _eagerLoad: string[] = [];
+  private _pendingQuery: Array<(qb: QueryBuilder<T>) => void> = [];
 
   /** Hydrated row data used by relation methods for lazy loading. */
   protected _data?: T;
@@ -126,32 +127,41 @@ export abstract class BoltModel<T extends Record<string, any>> {
 
   // ── Core CRUD ──
   async find(id: T[keyof T]): Promise<T | null> {
-    const builder = this.query().where(this.primaryKey, id);
-    await this.runCallbacks('beforeFind', builder);
-    const row = await builder.first();
-    if (row) await this.eagerLoadRelations([row]);
-    await this.runCallbacks('afterFind', row);
-    return row;
+    return this.runQuery(async builder => {
+      builder.where(this.primaryKey, id);
+      await this.runCallbacks('beforeFind', builder);
+      const row = await builder.first();
+      if (row) await this.eagerLoadRelations([row]);
+      await this.runCallbacks('afterFind', row);
+      return row;
+    });
   }
 
   async findAll(where?: Partial<T> | Record<string, any>): Promise<T[]> {
-    const builder = this.query();
-    if (where) builder.where(where as any);
-    await this.runCallbacks('beforeFind', builder);
-    const rows = await builder.get();
-    await this.eagerLoadRelations(rows);
-    await this.runCallbacks('afterFind', rows);
-    return rows;
+    return this.runQuery(async builder => {
+      if (where) builder.where(where as any);
+      await this.runCallbacks('beforeFind', builder);
+      const rows = await builder.get();
+      await this.eagerLoadRelations(rows);
+      await this.runCallbacks('afterFind', rows);
+      return rows;
+    });
   }
 
   async first(where?: Partial<T> | Record<string, any>): Promise<T | null> {
-    const builder = this.query();
-    if (where) builder.where(where as any);
-    await this.runCallbacks('beforeFind', builder);
-    const row = await builder.first();
-    if (row) await this.eagerLoadRelations([row]);
-    await this.runCallbacks('afterFind', row);
-    return row;
+    return this.runQuery(async builder => {
+      if (where) builder.where(where as any);
+      await this.runCallbacks('beforeFind', builder);
+      const row = await builder.first();
+      if (row) await this.eagerLoadRelations([row]);
+      await this.runCallbacks('afterFind', row);
+      return row;
+    });
+  }
+
+  /** Execute the current model query and return all matching rows. */
+  get(): Promise<T[]> {
+    return this.findAll();
   }
 
   async insert(data: Omit<T, 'id' | 'created_at' | 'updated_at'>): Promise<T[keyof T] | false> {
@@ -268,7 +278,7 @@ export abstract class BoltModel<T extends Record<string, any>> {
    * Or a registered name: `model.scope('active').get()`
    */
   scope(scopeOrName: QueryScope<T> | string): QueryBuilder<T> {
-    const qb = this.query();
+    const qb = this.builder();
     if (typeof scopeOrName === 'string') {
       const fn = this.scopes[scopeOrName];
       if (!fn) throw new Error(`Scope [${scopeOrName}] not defined on ${this.table}`);
@@ -293,6 +303,145 @@ export abstract class BoltModel<T extends Record<string, any>> {
   with(...relations: string[]): this {
     this._eagerLoad.push(...relations);
     return this;
+  }
+
+  // ── Fluent Query API ──
+  select(...fields: string[]): this {
+    return this.queueQuery(qb => qb.select(...fields));
+  }
+  selectMax(field: string, alias?: string): this {
+    return this.queueQuery(qb => qb.selectMax(field, alias));
+  }
+  selectMin(field: string, alias?: string): this {
+    return this.queueQuery(qb => qb.selectMin(field, alias));
+  }
+  selectAvg(field: string, alias?: string): this {
+    return this.queueQuery(qb => qb.selectAvg(field, alias));
+  }
+  selectSum(field: string, alias?: string): this {
+    return this.queueQuery(qb => qb.selectSum(field, alias));
+  }
+  distinct(): this {
+    return this.queueQuery(qb => qb.distinct());
+  }
+
+  join(table: string, on: string, type: string = 'INNER'): this {
+    return this.queueQuery(qb => qb.join(table, on, type));
+  }
+  leftJoin(table: string, on: string): this {
+    return this.queueQuery(qb => qb.leftJoin(table, on));
+  }
+  rightJoin(table: string, on: string): this {
+    return this.queueQuery(qb => qb.rightJoin(table, on));
+  }
+  innerJoin(table: string, on: string): this {
+    return this.queueQuery(qb => qb.innerJoin(table, on));
+  }
+
+  where(field: string, value: any): this;
+  where(field: string, operator: string, value: any): this;
+  where(conditions: Partial<T> | Record<string, any>): this;
+  where(...args: any[]): this {
+    return this.queueQuery(qb => (qb.where as any)(...args));
+  }
+
+  orWhere(field: string, value: any): this;
+  orWhere(field: string, operator: string, value: any): this;
+  orWhere(...args: any[]): this {
+    return this.queueQuery(qb => (qb.orWhere as any)(...args));
+  }
+
+  whereIn(field: string, values: any[]): this {
+    return this.queueQuery(qb => qb.whereIn(field, values));
+  }
+  whereNotIn(field: string, values: any[]): this {
+    return this.queueQuery(qb => qb.whereNotIn(field, values));
+  }
+  whereLike(field: string, pattern: string): this {
+    return this.queueQuery(qb => qb.whereLike(field, pattern));
+  }
+  orLike(field: string, pattern: string): this {
+    return this.queueQuery(qb => qb.orLike(field, pattern));
+  }
+  whereNotLike(field: string, pattern: string): this {
+    return this.queueQuery(qb => qb.whereNotLike(field, pattern));
+  }
+  whereNull(field: string): this {
+    return this.queueQuery(qb => qb.whereNull(field));
+  }
+  whereNotNull(field: string): this {
+    return this.queueQuery(qb => qb.whereNotNull(field));
+  }
+  whereBetween(field: string, range: [any, any]): this {
+    return this.queueQuery(qb => qb.whereBetween(field, range));
+  }
+  whereNotBetween(field: string, range: [any, any]): this {
+    return this.queueQuery(qb => qb.whereNotBetween(field, range));
+  }
+  whereRaw(sql: string, bindings?: any[]): this {
+    return this.queueQuery(qb => qb.whereRaw(sql, bindings));
+  }
+  whereInSubquery(field: string, callback: (qb: QueryBuilder<any>) => void): this {
+    return this.queueQuery(qb => qb.whereInSubquery(field, callback));
+  }
+  whereNotInSubquery(field: string, callback: (qb: QueryBuilder<any>) => void): this {
+    return this.queueQuery(qb => qb.whereNotInSubquery(field, callback));
+  }
+  whereExists(callback: (qb: QueryBuilder<any>) => void): this {
+    return this.queueQuery(qb => qb.whereExists(callback));
+  }
+  whereNotExists(callback: (qb: QueryBuilder<any>) => void): this {
+    return this.queueQuery(qb => qb.whereNotExists(callback));
+  }
+
+  groupStart(): this {
+    return this.queueQuery(qb => qb.groupStart());
+  }
+  orGroupStart(): this {
+    return this.queueQuery(qb => qb.orGroupStart());
+  }
+  groupEnd(): this {
+    return this.queueQuery(qb => qb.groupEnd());
+  }
+
+  groupBy(...fields: string[]): this {
+    return this.queueQuery(qb => qb.groupBy(...fields));
+  }
+  having(field: string, value: any): this;
+  having(field: string, operator: string, value: any): this;
+  having(conditions: Partial<T> | Record<string, any>): this;
+  having(...args: any[]): this {
+    return this.queueQuery(qb => (qb.having as any)(...args));
+  }
+  orHaving(field: string, value: any): this;
+  orHaving(field: string, operator: string, value: any): this;
+  orHaving(...args: any[]): this {
+    return this.queueQuery(qb => (qb.orHaving as any)(...args));
+  }
+  havingGroupStart(): this {
+    return this.queueQuery(qb => qb.havingGroupStart());
+  }
+  orHavingGroupStart(): this {
+    return this.queueQuery(qb => qb.orHavingGroupStart());
+  }
+  havingGroupEnd(): this {
+    return this.queueQuery(qb => qb.havingGroupEnd());
+  }
+
+  orderBy(field: string, direction: 'ASC' | 'DESC' = 'ASC'): this {
+    return this.queueQuery(qb => qb.orderBy(field, direction));
+  }
+  orderByRaw(sql: string): this {
+    return this.queueQuery(qb => qb.orderByRaw(sql));
+  }
+  limit(n: number): this {
+    return this.queueQuery(qb => qb.limit(n));
+  }
+  offset(n: number): this {
+    return this.queueQuery(qb => qb.offset(n));
+  }
+  page(page: number, perPage: number): this {
+    return this.queueQuery(qb => qb.page(page, perPage));
   }
 
   // ── Builder Access ──
@@ -322,6 +471,42 @@ export abstract class BoltModel<T extends Record<string, any>> {
     return builder;
   }
 
+  /** Return a builder with all queued model conditions applied. */
+  builder(): QueryBuilder<T> {
+    try {
+      return this.applyPendingQuery(this.query());
+    } finally {
+      this.resetQuery();
+    }
+  }
+
+  /** Clear all queued model query operations. */
+  resetQuery(): this {
+    this._pendingQuery = [];
+    return this;
+  }
+
+  private queueQuery(operation: (qb: QueryBuilder<T>) => void): this {
+    this._pendingQuery.push(operation);
+    return this;
+  }
+
+  private applyPendingQuery(builder: QueryBuilder<T>): QueryBuilder<T> {
+    for (const operation of this._pendingQuery) {
+      operation(builder);
+    }
+    return builder;
+  }
+
+  private async runQuery<R>(callback: (builder: QueryBuilder<T>) => Promise<R>): Promise<R> {
+    try {
+      const builder = this.applyPendingQuery(this.query());
+      return await callback(builder);
+    } finally {
+      this.resetQuery();
+    }
+  }
+
   // ── Result Modifiers ──
   withDeleted(): this {
     this._withDeleted = true;
@@ -334,43 +519,42 @@ export abstract class BoltModel<T extends Record<string, any>> {
 
   // ── Batch & Pagination ──
   async chunk(size: number, callback: (rows: T[]) => Promise<void> | void): Promise<void> {
-    // Build the base query (scopes + soft-delete) once, then clone per page so
-    // query()'s per-call modifier reset doesn't drop them on later iterations.
-    const base = this.query();
-    let offset = 0;
-    while (true) {
-      const rows = await base.clone().limit(size).offset(offset).get();
-      if (rows.length === 0) break;
-      await callback(rows);
-      offset += size;
-    }
+    await this.runQuery(async base => {
+      let offset = 0;
+      while (true) {
+        const rows = await base.clone().limit(size).offset(offset).get();
+        if (rows.length === 0) break;
+        await callback(rows);
+        offset += size;
+      }
+    });
   }
 
   async paginate(page: number = 1, perPage: number = 20): Promise<PaginatedResult<T>> {
-    // Build the base query once so modifiers/scopes apply to both the count and
-    // the data query (query() resets modifiers after each call).
-    const base = this.query();
-    const total = await base.clone().countAllResults();
-    const data = await base.clone().page(page, perPage).get();
-    return {
-      data,
-      pagination: {
-        page,
-        perPage,
-        total,
-        lastPage: Math.ceil(total / perPage)
-      }
-    };
+    return this.runQuery(async base => {
+      const total = await base.clone().countAllResults();
+      const data = await base.clone().page(page, perPage).get();
+      return {
+        data,
+        pagination: {
+          page,
+          perPage,
+          total,
+          lastPage: Math.ceil(total / perPage)
+        }
+      };
+    });
   }
 
   // ── Aggregation ──
   async countAll(): Promise<number> {
-    return this.query().countAllResults();
+    return this.countAllResults();
   }
   async countAllResults(where?: Record<string, any>): Promise<number> {
-    const builder = this.query();
-    if (where) builder.where(where);
-    return builder.countAllResults();
+    return this.runQuery(async builder => {
+      if (where) builder.where(where);
+      return builder.countAllResults();
+    });
   }
 
   // ── Validation ──
