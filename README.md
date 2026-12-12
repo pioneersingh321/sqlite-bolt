@@ -41,6 +41,18 @@ Engineered for cross-platform SQLite storage, it provides a single unified API a
 
 ---
 
+## 🆕 What's New
+
+| Version | Changes |
+| :--- | :--- |
+| **1.1.2** | `countAll()` / `paginate()` ignore queued `limit`, `offset` and `orderBy`; `sql.js` peer range restored to `^1.14.0`. |
+| **1.1.1** | Fluent model chains are now isolated per chain (no shared state); chained `orWhere` can no longer bypass soft-delete or global scopes; `update` / `delete` / `updateWhere` / `deleteWhere` honor chained conditions. |
+| **1.1.0** | Chainable query methods on `BoltModel` (`users.where({...}).first()`, `.orderBy()`, `.groupStart()`, ...). |
+
+Check your installed version with `npm ls @bolt/sqlite`.
+
+---
+
 ## 📦 Installation
 
 Install `@bolt/sqlite` directly from the Git repository:

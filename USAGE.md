@@ -404,6 +404,34 @@ const allRows = await users.withDeleted().findAll();
 const trashedOnly = await users.onlyDeleted().findAll();
 ```
 
+### Fluent Chaining Rules (v1.1.x)
+
+Model chains (`where`, `orderBy`, `limit`, `join`, ...) are **isolated per chain**: each call returns a lightweight clone of the model, so the shared model instance is never modified and concurrent chains cannot leak filters into each other.
+
+```typescript
+const users = new UserModel();
+
+// A chain must be used as one expression, or via the variable that holds it:
+const admins = users.where('role', 'admin');
+await admins.orderBy('name').get();   // filter applied
+await users.findAll();                // unaffected - no leaked filter
+
+// User conditions are grouped, so OR can never escape soft-delete or global scopes:
+await users.where('a', 1).orWhere('b', 2).get();
+// WHERE ("deleted_at" IS NULL) AND ("a" = ? OR "b" = ?)
+
+// Write paths honor chained conditions (in addition to the primary key):
+await users.where('tenant_id', 7).update(5, { name: 'Bob' });
+// UPDATE ... WHERE ("deleted_at" IS NULL) AND ("tenant_id" = ?) AND "id" = ?
+
+// limit / offset / orderBy are ignored when counting:
+await users.limit(5).countAll(); // counts all matching rows
+```
+
+> **Note:** `model.where(...)` returns a *new* object. Calling `model.where(...)` on its own line and then `model.first()` on the next will **not** apply the filter - chain on the returned value.
+
+> **Subclass naming:** `BoltModel` exposes `get`, `select`, `join`, `limit`, `offset`, `page`, etc. Avoid defining subclass methods with these names.
+
 ---
 
 ## 5. Relations & Eager Loading
@@ -666,6 +694,7 @@ BoltError (Base Class)
 | :--- | :--- | :--- |
 | `ConnectionError: No connection registered` | `Bolt.addConnection()` was not called before querying. | Execute `Bolt.addConnection('default', db)` during bootstrap. |
 | `DatabaseLockedError` | Concurrent write lock contention. | Configure `retry` exponential backoff in `BoltConfig`. |
+| `userModel.where is not a function` | Installed package is older than 1.1.0. | Reinstall (`npm install github:pioneersingh321/sqlite-bolt`) and confirm `npm ls @bolt/sqlite` shows `1.1.2` or newer. |
 | `QueryError: no such table` | Schema migration was not applied. | Verify target `version` in `Bolt.create()` matches latest migration version. |
 | `ValidationFailedError` on valid properties | Property missing from `allowedFields`. | Add field name to `protected override allowedFields = [...]`. |
 
