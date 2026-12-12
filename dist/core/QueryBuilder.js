@@ -399,6 +399,9 @@ class QueryBuilder {
     countAllResults() {
         const cloned = this.clone();
         cloned._select = ['COUNT(*) as count'];
+        cloned._orderBy = [];
+        cloned._offset = undefined;
+        cloned._limit = undefined;
         return cloned.first().then(row => row?.count ?? 0);
     }
     // ── Debug ──

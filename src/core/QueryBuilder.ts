@@ -437,6 +437,9 @@ export class QueryBuilder<T = Record<string, any>> {
   countAllResults(): Promise<number> {
     const cloned = this.clone();
     cloned._select = ['COUNT(*) as count'];
+    cloned._orderBy = [];
+    cloned._offset = undefined;
+    cloned._limit = undefined;
     return cloned.first().then(row => (row as any)?.count ?? 0);
   }
 
